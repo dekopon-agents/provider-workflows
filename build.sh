@@ -35,7 +35,7 @@ while [[ ${1-} == --name || ${1-} == --package ]]; do
       requested_name=$2
       ;;
     --package)
-      if [[ ! "$2" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; then
+      if [[ ! "$2" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]]; then
         echo "error: invalid Cargo package name" >&2
         exit 1
       fi

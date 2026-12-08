@@ -58,7 +58,7 @@ jobs:
           package=${PROVIDER_PACKAGE_OVERRIDE:-dekopon-$name-provider}
           if [[ -n "$PROVIDER_NAME_OVERRIDE$PROVIDER_PACKAGE_OVERRIDE" ]]; then
             [[ "$name" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || { echo "error: invalid provider name" >&2; exit 1; }
-            [[ "$package" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]] || { echo "error: invalid Cargo package name" >&2; exit 1; }
+            [[ "$package" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || { echo "error: invalid Cargo package name" >&2; exit 1; }
           fi
           {
             echo "PROVIDER_NAME=$name"
