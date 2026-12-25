@@ -1,7 +1,7 @@
 # provider-workflows
 
-The CI, release and cut-release workflows every Dekopon provider calls (cut-release also serves
-dekopon, dekopon-console, vm-runner and cm). A provider repository
+The CI, release-from-main and release workflows every Dekopon provider calls. `cut-release.yml` serves
+dekopon, dekopon-console, vm-runner, cm and the providers that don't call `release-from-main.yml` yet. A provider repository
 owns its source, its `Cargo.toml`, its `rust-toolchain.toml`, its `deny.toml` and its `wit/`
 mirrors; everything else — the toolchain install, the pinned tools, the caching, the lints, the
 reproducible component build (its CI byte-for-byte rebuild is paused for speed), the SBOM, the
@@ -52,49 +52,54 @@ jobs:
       packages: write
 ```
 
-`.github/workflows/cut-release.yml`:
+`.github/workflows/release-from-main.yml`:
 
 ```yaml
-name: Cut release
+name: Release from main
+run-name: Release ${{ inputs.version }} ${{ inputs.publish_commit == '' && 'preview' || 'publish' }} ${{ inputs.sha }}
 
 on:
   workflow_dispatch:
     inputs:
-      tags:
-        description: Space-separated tags to create on one commit
+      sha:
+        description: The commit on main to release, in full
         type: string
         required: true
-      sha:
-        description: The commit on main to tag; empty means main's HEAD
+      version:
+        description: X.Y.Z
+        type: string
+        required: true
+      publish_commit:
+        description: The commit the preview showed, to tag it; empty for a preview
         type: string
         default: ""
-      dry_run:
-        description: Check and create the tags without pushing them
-        type: boolean
-        default: true
 
 permissions:
   contents: read
 
 jobs:
-  cut:
-    uses: dekopon-agents/provider-workflows/.github/workflows/cut-release.yml@main
+  release:
+    uses: dekopon-agents/provider-workflows/.github/workflows/release-from-main.yml@main
     with:
-      tags: ${{ inputs.tags }}
       sha: ${{ inputs.sha }}
-      package: dekopon-<name>-provider
-      dry_run: ${{ inputs.dry_run }}
+      version: ${{ inputs.version }}
+      publish_commit: ${{ inputs.publish_commit }}
     secrets:
       DEKOPON_RELEASE_APP_ID: ${{ secrets.DEKOPON_RELEASE_APP_ID }}
       DEKOPON_RELEASE_APP_KEY: ${{ secrets.DEKOPON_RELEASE_APP_KEY }}
 ```
 
-To release, merge the version bump to the provider's `main`, then dispatch Cut release with
-`tags: vX.Y.Z` (`gh workflow run cut-release.yml -f tags=vX.Y.Z -f dry_run=false`). It refuses a commit
-off `main`, an existing tag, or a tag whose version differs from `package`'s at that commit, then pushes
-an annotated tag as the dekopon-release App, whose push starts the release workflow (a `GITHUB_TOKEN`
-push would not). `require_head: true` additionally refuses anything but `main`'s HEAD. Pushing an
-annotated tag by hand still works.
+## Releases
+
+A release needs no pull request. cm's release loop dispatches Release from main twice for each merged
+change: a preview, which shows the commit it would tag, then a publish of that commit. A person can do
+the same by hand. The commit sits on top of the released one and never lands on `main`. It sets the
+version in `Cargo.toml` and in every `Cargo.lock` that names the package, and puts what is new since the
+last release into `CHANGELOG.md`: the entries `main`'s changelog gained, and the title of each commit
+that left the changelog alone. So on `main` the version stays as it is and "Unreleased" is never emptied.
+A test must not name the version: it reads `CARGO_PKG_VERSION`.
+
+The dekopon-release App pushes the tag, which starts the release workflow. A `GITHUB_TOKEN` push would not.
 
 ## PR size reports
 

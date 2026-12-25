@@ -131,8 +131,11 @@ jobs:
             exit 1
           fi
           git fetch --no-tags origin main:refs/remotes/origin/main
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
-            echo "error: release event SHA does not point into main" >&2
+          # release-from-main.yml tags a commit of its own, whose only parent is on main.
+          read -ra parents <<<"$(git show -s --format=%P "$GITHUB_SHA")"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main &&
+            ! { [[ ${#parents[@]} == 1 ]] && git merge-base --is-ancestor "${parents[0]}" refs/remotes/origin/main; }; then
+            echo "error: neither $GITHUB_SHA nor its only parent is on main" >&2
             exit 1
           fi
           {
