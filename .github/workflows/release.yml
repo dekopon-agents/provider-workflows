@@ -206,7 +206,10 @@ jobs:
 
       - name: Check dependency policy
         working-directory: source-a
-        run: cargo deny --all-features check bans licenses sources advisories
+        # Tests bring in Wasmtime, which no provider ships, so its advisories would stop all of them.
+        run: |
+          cargo deny --all-features check bans licenses sources
+          cargo deny --all-features --exclude-dev check advisories
 
       - name: Lint for the host
         working-directory: source-a
