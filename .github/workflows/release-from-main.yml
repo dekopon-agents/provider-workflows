@@ -1,0 +1,91 @@
+name: Release from main
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: The commit on main to release, in full
+        type: string
+        required: true
+      version:
+        description: X.Y.Z
+        type: string
+        required: true
+      publish_commit:
+        description: The commit the preview showed, to tag it; empty for a preview
+        type: string
+        default: ""
+    secrets:
+      DEKOPON_RELEASE_APP_ID:
+        required: true
+      DEKOPON_RELEASE_APP_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  cut:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      SHA: ${{ inputs.sha }}
+      VERSION: ${{ inputs.version }}
+      PUBLISH_COMMIT: ${{ inputs.publish_commit }}
+    steps:
+      - name: Check out the provider
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out provider-workflows at this workflow's commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: dekopon-agents/provider-workflows
+          ref: ${{ job.workflow_sha }}
+          path: shared
+          persist-credentials: false
+
+      - name: Make the release commit
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="${GITHUB_REPOSITORY#dekopon-agents/}"
+          package="dekopon-${package#dekopon-provider-}-provider"
+          python3 -B ../shared/ci/release_commit.py "$SHA" "$VERSION" "$package" \
+            --expect "$PUBLISH_COMMIT" | tee "$RUNNER_TEMP/release-preview.json"
+          git show --format=fuller "$(jq -r .commit "$RUNNER_TEMP/release-preview.json")"
+
+      - name: Upload the preview
+        if: inputs.publish_commit == ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-preview
+          path: ${{ runner.temp }}/release-preview.json
+          if-no-files-found: error
+
+      # A tag pushed with GITHUB_TOKEN starts nothing, so the release App pushes it.
+      - name: Mint a release token
+        if: inputs.publish_commit != ''
+        id: token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ secrets.DEKOPON_RELEASE_APP_ID }}
+          private-key: ${{ secrets.DEKOPON_RELEASE_APP_KEY }}
+
+      - name: Tag the commit and push the tag
+        if: inputs.publish_commit != ''
+        working-directory: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          set -euo pipefail
+          git config user.name 'dekopon-release[bot]'
+          git config user.email 'dekopon-release[bot]@users.noreply.github.com'
+          git tag -a "v$VERSION" -m "v$VERSION" "$PUBLISH_COMMIT"
+          gh auth setup-git
+          git push origin "refs/tags/v$VERSION"
