@@ -181,7 +181,8 @@ python3 ci/size_counter.py --repo ../dekopon --path-method ea5c4730
   workflow installs exactly this and exports it as `RUSTUP_TOOLCHAIN`.
 - `Cargo.toml` — the selected provider package, with its own
   `[profile.release]`. That profile is part of the shipped bytes.
-- `deny.toml` — the dependency policy `cargo deny check bans licenses sources advisories` runs.
+- `deny.toml` — the dependency policy. Bans, licenses and sources are checked for every crate,
+  advisories only for the crates a provider ships, not for its dev-dependencies.
 - `wit/` — provider-owned WIT dependencies; the provider's `cargo test` runs SDK conformance
   against the built component, and the broker refuses components it cannot link at load.
 - `rustflags` — optional, one line, wasm-only flags appended to the reproducibility set.
