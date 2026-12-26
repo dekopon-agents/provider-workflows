@@ -27,6 +27,9 @@ permissions:
 jobs:
   cut:
     runs-on: ubuntu-24.04
+    environment: # the release App's key, given to main alone
+      name: release
+      deployment: false
     timeout-minutes: 10
     env:
       SHA: ${{ inputs.sha }}
