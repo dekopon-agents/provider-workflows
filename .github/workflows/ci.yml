@@ -152,7 +152,7 @@ jobs:
 
       - name: Lint for the host
         working-directory: source-a
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: bash ../shared/ci/clippy.sh --workspace --all-targets
 
       - name: Lint for wasm32
         working-directory: source-a
@@ -163,7 +163,7 @@ jobs:
             RUSTFLAGS="$(cat rustflags)"
             export RUSTFLAGS
           fi
-          cargo clippy --locked --package "$PKG" --lib --target wasm32-unknown-unknown -- -D warnings
+          bash ../shared/ci/clippy.sh --package "$PKG" --lib --target wasm32-unknown-unknown
 
       - name: Build the component
         working-directory: source-a

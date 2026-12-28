@@ -188,6 +188,10 @@ python3 ci/size_counter.py --repo ../dekopon --path-method ea5c4730
   `[profile.release]`. That profile is part of the shipped bytes.
 - `deny.toml` — the dependency policy. Bans, licenses and sources are checked for every crate,
   advisories only for the crates a provider ships, not for its dev-dependencies.
+- `clippy.toml` or `.clippy.toml` — optional. CI and release deny `unwrap`, `expect` and `panic!`
+  on all host targets and in the Wasm library. The [shared defaults](ci/clippy.toml) allow
+  all three in tests. A provider's own configuration replaces those defaults. On Rust 1.98.1,
+  Clippy still checks plain helper functions under `tests/` even with the shared defaults.
 - `wit/` — provider-owned WIT dependencies; the provider's `cargo test` runs SDK conformance
   against the built component, and the broker refuses components it cannot link at load.
 - `rustflags` — optional, one line, wasm-only flags appended to the reproducibility set.
