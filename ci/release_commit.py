@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make a provider's release commit from a commit on main, which it does not land on.
+"""Prepare a release from a commit on main without changing main.
 
 The commit sets the version in the manifest and in every lockfile that names the package, and
 puts what is new since the last release into the changelog. The same inputs make the same commit.
@@ -19,6 +19,7 @@ CHANGELOG = "CHANGELOG.md"
 MAIN = "refs/remotes/origin/main"
 VERSION = r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}"
 VERSION_HEADING = re.compile(rf"(?m)^## (\[?){VERSION}\b")
+YAML_VERSION = re.compile(rf"""[ \t]+(['"]?)({VERSION})\1(?:[ \t]+#.*)?[ \t]*\r?$""".encode(), re.MULTILINE)
 
 
 def git(*args, **kwargs):
@@ -29,15 +30,18 @@ def succeeds(*args):
     return subprocess.run(["git", *args], capture_output=True).returncode == 0
 
 
-def previous_release(source):
+def previous_release(source, tag_prefix="v"):
     """The newest release: its version, its commit, and the commit on main it was made from."""
-    tags = [tag for tag in git("tag", "--list", "v*").split() if re.fullmatch("v" + VERSION, tag)]
-    for tag in sorted(tags, key=lambda tag: tuple(map(int, tag[1:].split("."))), reverse=True):
-        commit, *parents = git("rev-list", "--parents", "-n1", tag).split()
+    tags = git("tag", "--list", "--sort=-version:refname", "--", tag_prefix + "*")
+    for tag in tags.splitlines():
+        version = tag.removeprefix(tag_prefix)
+        if not re.fullmatch(VERSION, version):
+            continue
+        commit, *parents = git("rev-list", "--parents", "-n1", f"refs/tags/{tag}").split()
         for base in [commit, *(parents if len(parents) == 1 else [])]:
             if succeeds("merge-base", "--is-ancestor", base, source):
-                return tag[1:], commit, base
-    raise ValueError(f"no earlier release of {source}")
+                return version, commit, base
+    raise ValueError(f"no earlier release of {source} with tag prefix {tag_prefix!r}")
 
 
 def replace_version(text, table, version):
@@ -48,8 +52,32 @@ def replace_version(text, table, version):
     return text
 
 
-def set_version(package, version):
+def extra_versions(tracked, version_files, version):
+    edits, errors = {}, []
+    for name in version_files:
+        path = Path(name)
+        if path not in tracked or path.is_symlink() or not path.is_file():
+            errors.append(f"{name}: expected a tracked regular file")
+            continue
+        # Preserve indentation, quoting, comments and even CRLF endings.
+        data = path.read_bytes()
+        keys = list(re.finditer(rb"(?m)^[ \t]*version[ \t]*:", data))
+        if len(keys) != 1:
+            errors.append(f"{name}: expected one version line, found {len(keys)}")
+            continue
+        value = YAML_VERSION.match(data, keys[0].end())
+        if not value:
+            errors.append(f"{name}: expected version: X.Y.Z")
+            continue
+        edits[path] = data[:value.start(2)] + version.encode() + data[value.end(2):]
+    if errors:
+        raise ValueError("\n".join(errors))
+    return edits
+
+
+def set_version(package, version, version_files=()):
     tracked = [Path(name) for name in git("ls-files", "-z").split("\0")]
+    edits = extra_versions(tracked, version_files, version)
     manifests = {
         found["name"]: (path, found["version"])
         for path in tracked
@@ -67,6 +95,8 @@ def set_version(package, version):
         if path.name == "Cargo.lock":
             pattern = rf'(?m)(^name = "(?:{"|".join(map(re.escape, packages))})"\nversion = ")[^"]+'
             path.write_text(re.sub(pattern, lambda match: match[1] + version, path.read_text()))
+    for path, data in edits.items():
+        path.write_bytes(data)
 
 
 def changelog_entries(text):
@@ -106,14 +136,21 @@ def add_release(released, version, date, grouped):
     return released[:at].rstrip("\n") + "\n\n" + section + ("\n" + released[at:] if first else ""), section
 
 
-def release_commit(source, version, package):
+def release_commit(source, version, package, tag_prefix="v", version_files=()):
     if not re.fullmatch(VERSION, version):
         raise ValueError(f"{version!r} is not a version, X.Y.Z")
+    tag = tag_prefix + version
+    if tag.startswith("-") or not succeeds("check-ref-format", f"refs/tags/{tag}"):
+        raise ValueError(f"invalid release tag {tag!r}")
     if not re.fullmatch("[0-9a-f]{40}", source) or not succeeds("merge-base", "--is-ancestor", source, MAIN):
         raise ValueError(f"{source!r} is not the full SHA of a commit on main")
-    previous, released, base = previous_release(source)
+    previous, released, base = previous_release(source, tag_prefix)
+    if package == "-":
+        if version_files:
+            raise ValueError("a tag-only release cannot update version files")
+        return {"version": version, "source": source, "commit": source, "previous": previous, "changelog": ""}
     git("checkout", "--quiet", "--detach", source)
-    set_version(package, version)
+    set_version(package, version, version_files)
     section = ""
     seconds = git("show", "-s", "--format=%ct", source).strip()
     if Path(CHANGELOG).exists():
@@ -128,7 +165,7 @@ def release_commit(source, version, package):
         env[f"GIT_{role}_NAME"] = "dekopon-release[bot]"
         env[f"GIT_{role}_EMAIL"] = "dekopon-release[bot]@users.noreply.github.com"
         env[f"GIT_{role}_DATE"] = f"{seconds} +0000"
-    message = f"Release v{version} from {source}"
+    message = f"Release {tag} from {source}"
     commit = git("commit-tree", git("write-tree").strip(), "-p", source, "-m", message, env=env).strip()
     return {"version": version, "source": source, "commit": commit, "previous": previous, "changelog": section}
 
@@ -137,11 +174,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("source", help="the full SHA of a commit on main")
     parser.add_argument("version", help="X.Y.Z")
-    parser.add_argument("package", help="the provider's Cargo package")
+    parser.add_argument("package", help="Cargo package or '-' to tag the source unchanged")
+    parser.add_argument("--tag-prefix", default="v", help="prefix before X.Y.Z in release tags")
+    parser.add_argument("--version-files", default="", help="whitespace-separated files with a YAML version line")
     parser.add_argument("--expect", default="", help="fail unless this is the commit made")
     args = parser.parse_args()
     try:
-        release = release_commit(args.source, args.version, args.package)
+        release = release_commit(args.source, args.version, args.package, args.tag_prefix, args.version_files.split())
         if args.expect not in ("", release["commit"]):
             raise ValueError(f"made {release['commit']}, not {args.expect}: publish the commit of a new preview")
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:

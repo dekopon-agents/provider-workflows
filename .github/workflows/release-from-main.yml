@@ -11,6 +11,18 @@ on:
         description: X.Y.Z
         type: string
         required: true
+      package:
+        description: Cargo package (derived from the provider repository by default), or "-" to tag the source unchanged
+        type: string
+        default: ""
+      tag_prefix:
+        description: Prefix before X.Y.Z in this release line's tags
+        type: string
+        default: v
+      version_files:
+        description: Whitespace-separated paths to extra files with a YAML version line
+        type: string
+        default: ""
       publish_commit:
         description: The commit the preview showed, to tag it; empty for a preview
         type: string
@@ -34,6 +46,9 @@ jobs:
     env:
       SHA: ${{ inputs.sha }}
       VERSION: ${{ inputs.version }}
+      PACKAGE: ${{ inputs.package }}
+      TAG_PREFIX: ${{ inputs.tag_prefix }}
+      VERSION_FILES: ${{ inputs.version_files }}
       PUBLISH_COMMIT: ${{ inputs.publish_commit }}
     steps:
       - name: Check out the provider
@@ -56,9 +71,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          package="${GITHUB_REPOSITORY#dekopon-agents/}"
-          package="dekopon-${package#dekopon-provider-}-provider"
+          repo="${GITHUB_REPOSITORY#dekopon-agents/}"
+          package=${PACKAGE:-dekopon-${repo#dekopon-provider-}-provider}
           python3 -B ../shared/ci/release_commit.py "$SHA" "$VERSION" "$package" \
+            --tag-prefix="$TAG_PREFIX" --version-files="$VERSION_FILES" \
             --expect "$PUBLISH_COMMIT" | tee "$RUNNER_TEMP/release-preview.json"
           git show --format=fuller "$(jq -r .commit "$RUNNER_TEMP/release-preview.json")"
 
@@ -89,6 +105,7 @@ jobs:
           set -euo pipefail
           git config user.name 'dekopon-release[bot]'
           git config user.email 'dekopon-release[bot]@users.noreply.github.com'
-          git tag -a "v$VERSION" -m "v$VERSION" "$PUBLISH_COMMIT"
+          tag="$TAG_PREFIX$VERSION"
+          git tag -a "$tag" -m "$tag" "$PUBLISH_COMMIT"
           gh auth setup-git
-          git push origin "refs/tags/v$VERSION"
+          git push origin "refs/tags/$tag"

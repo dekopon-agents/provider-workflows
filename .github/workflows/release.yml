@@ -457,6 +457,8 @@ jobs:
 
   ghcr:
     needs: [build, draft]
+    outputs:
+      image: ${{ steps.push.outputs.image }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -494,6 +496,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" oras
           install -m 0755 "$RUNNER_TEMP/oras" "$RUNNER_TEMP/bin-oras"
       - name: Publish and verify the identical component layer
+        id: push
         env:
           NAME: ${{ needs.build.outputs.name }}
           VERSION: ${{ needs.build.outputs.version }}
@@ -502,15 +505,19 @@ jobs:
           set -euo pipefail
           ref="ghcr.io/dekopon-agents/provider-$NAME:$VERSION"
           "$RUNNER_TEMP/bin-oras" push "$ref" \
+            --export-manifest "$RUNNER_TEMP/pushed.json" \
             --artifact-type application/vnd.dekopon.provider.v1+wasm \
             "dist/$ASSET:application/wasm"
           expected="sha256:$(awk '{print $1}' "dist/$ASSET.sha256")"
           "$RUNNER_TEMP/bin-oras" manifest fetch "$ref" >"$RUNNER_TEMP/manifest.json"
+          cmp "$RUNNER_TEMP/pushed.json" "$RUNNER_TEMP/manifest.json"
           jq -e --arg expected "$expected" '
             (.layers | length) == 1 and
             (.layers[0].digest == $expected) and
             (.layers[0].mediaType == "application/wasm")
           ' "$RUNNER_TEMP/manifest.json" >/dev/null
+          digest=$(sha256sum "$RUNNER_TEMP/pushed.json" | cut -d' ' -f1)
+          echo "image=$ref@sha256:$digest" >>"$GITHUB_OUTPUT"
 
   finalize:
     needs: [build, ghcr]
@@ -566,13 +573,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.draft-release.outputs.release_id }}
+          IMAGE: ${{ needs.ghcr.outputs.image }}
         shell: bash
         run: |
           set -euo pipefail
-          make_latest=true
-          [[ "$PRERELEASE" == true ]] && make_latest=false
+          # Publish the notes and the draft in one request. A reused draft may
+          # already have an image from an earlier push of the same version.
+          jq -e --arg id "$RELEASE_ID" --arg image "${IMAGE:?missing pushed image}" \
+            --argjson pre "$PRERELEASE" '
+            .[] | select((.id | tostring) == $id and .draft) |
+            "## Container images" as $heading |
+            (.body // "" | sub("\\A\($heading)\r?\n\r?\n- `[^`\r\n]+`(\r?\n|$){1,2}"; "")) as $notes |
+            {draft: false, prerelease: $pre, make_latest: ($pre | not | tostring),
+             body: "\($heading)\n\n- `\($image)`\n\n\($notes)"}
+          ' "$RUNNER_TEMP/releases.json" >"$RUNNER_TEMP/publish.json"
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
-            -F draft=false -F "prerelease=$PRERELEASE" -f "make_latest=$make_latest" \
+            --input "$RUNNER_TEMP/publish.json" \
             >"$RUNNER_TEMP/published.json"
           test "$(jq -r .draft "$RUNNER_TEMP/published.json")" = false
           test "$(jq -r .prerelease "$RUNNER_TEMP/published.json")" = "$PRERELEASE"
