@@ -1,10 +1,12 @@
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from ci.release_commit import release_commit
+from ci.release_commit import previous_release, release_commit
 
 MANIFEST = """[workspace]
 
@@ -77,6 +79,66 @@ class ReleaseCommit(unittest.TestCase):
 
     def show(self, made, path):
         return self.git("show", f"{made['commit']}:{path}")
+
+    def test_release_lines_select_their_own_previous_tag(self):
+        self.first()
+        runner = self.land("Release runner")
+        self.git("tag", "-a", "v1.2.0", "-m", "Runner")
+        guest = self.land("Release guest")
+        self.git("tag", "-a", "guest-v3.0.0", "-m", "Guest")
+        source = self.land("Update both")
+        self.assertEqual(previous_release(source), ("1.2.0", runner, runner))
+        self.assertEqual(previous_release(source, "guest-v"), ("3.0.0", guest, guest))
+        with self.assertRaisesRegex(ValueError, "no earlier release.*other-v"):
+            previous_release(source, "other-v")
+        made = release_commit(source, "3.1.0", "-", "guest-v")
+        self.assertEqual((made["previous"], made["commit"], made["changelog"]), ("3.0.0", source, ""))
+        with self.assertRaisesRegex(ValueError, "tag-only"):
+            release_commit(source, "3.1.0", "-", "guest-v", ["openapi.yaml"])
+
+    def test_extra_files_change_only_the_version_value(self):
+        self.first()
+        api = 'openapi: 3.1.0\r\ninfo:\r\n  version:  "0.1.0"  # was 0.1.0\r\n'
+        source = self.land("Add API", {"openapi.yaml": api, "spec/chart.yaml": "version: 0.1.0"})
+        files = ["openapi.yaml", "spec/chart.yaml"]
+        made = release_commit(source, "1.2.3", "dekopon-toy-provider", version_files=files)
+
+        def contents(path):
+            return subprocess.check_output(["git", "show", f"{made['commit']}:{path}"])
+
+        self.assertEqual(contents("openapi.yaml"), api.replace('"0.1.0"', '"1.2.3"').encode())
+        self.assertEqual(contents("spec/chart.yaml"), b"version: 1.2.3")
+
+    def test_custom_preview_and_publish(self):
+        self.land("Begin runner", {"Cargo.toml": MANIFEST.replace("dekopon-toy-provider", "runner")})
+        self.git("tag", "runner-v0.1.0")
+        source = self.land("Add API", {"api.yaml": "version: 0.1.0\n"})
+        script = Path(__file__).resolve().parents[1] / "release_commit.py"
+        command = [sys.executable, "-B", script, source, "1.2.3", "runner", "--tag-prefix=runner-v"]
+        preview = json.loads(subprocess.check_output([*command, "--version-files=api.yaml"]))
+        self.assertIn('version = "1.2.3"', self.show(preview, "Cargo.toml"))
+        self.assertEqual(self.show(preview, "api.yaml"), "version: 1.2.3")
+        self.assertEqual(self.git("show", "-s", "--format=%s", preview["commit"]), f"Release runner-v1.2.3 from {source}")
+        command.extend(["--expect", preview["commit"]])
+        self.git("checkout", "-q", "--force", "main")
+        self.assertEqual(json.loads(subprocess.check_output([*command, "--version-files=api.yaml"])), preview)
+        self.git("checkout", "-q", "--force", "main")
+        changed = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(changed.returncode, 0)
+        self.assertIn("publish the commit of a new preview", changed.stderr)
+
+    def test_bad_version_files_are_named_before_writing(self):
+        self.first()
+        source = self.land("Add APIs", {
+            "empty.yaml": "openapi: 3.1.0\n", "two.yaml": "version: 0.1.0\n  version: 0.1.1\n",
+            "bad.yaml": "version: later\n",
+        })
+        files = ["empty.yaml", "two.yaml", "bad.yaml", "missing.yaml"]
+        with self.assertRaises(ValueError) as error:
+            release_commit(source, "1.2.3", "dekopon-toy-provider", version_files=files)
+        for name, reason in zip(files, ["found 0", "found 2", "X.Y.Z", "tracked regular file"]):
+            self.assertRegex(str(error.exception), f"{name}: .*{reason}")
+        self.assertEqual(self.git("status", "--porcelain"), "")
 
     def test_the_version_goes_into_the_manifest_and_every_lock_that_names_the_package(self):
         self.first()

@@ -93,13 +93,35 @@ jobs:
 
 A release needs no pull request. cm's release loop dispatches Release from main twice for each merged
 change: a preview, which shows the commit it would tag, then a publish of that commit. A person can do
-the same by hand. The commit sits on top of the released one and never lands on `main`. It sets the
-version in `Cargo.toml` and in every `Cargo.lock` that names the package, and puts what is new since the
-last release into `CHANGELOG.md`: the entries `main`'s changelog gained, and the title of each commit
-that left the changelog alone. So on `main` the version stays as it is and "Unreleased" is never emptied.
+the same by hand. By default the workflow tags a new commit on top of the selected commit with
+`v<version>`. It sets the version in `Cargo.toml` and in every `Cargo.lock` that names the package.
+If there is a `CHANGELOG.md`, it adds the entries gained since the last release and the title of
+each commit that left the changelog alone. On `main` the version stays as it is and "Unreleased" is never emptied.
 A test must not name the version: it reads `CARGO_PKG_VERSION`.
 
+Set these optional inputs under `with` in the `release-from-main.yml` caller. Use the same values
+for preview and publish. Each release line needs a first tag before the workflow can find its previous release.
+
+| Input | Effect |
+| --- | --- |
+| `package` | Select a Cargo package. Defaults to `dekopon-<name>-provider` from the repository name. Use `"-"` to tag the source commit unchanged. |
+| `tag_prefix` | Prefix the version with this string (default `v`). Only tags with this prefix and an X.Y.Z version count toward the previous release. |
+| `version_files` | Whitespace-separated paths to extra tracked files, relative to the repository root. Each must have exactly one YAML `version: X.Y.Z` line. Indentation, quotes and comments are preserved. Defaults to no extra files. |
+
+For example, set `package: vm-runner` and `version_files: openapi.yaml` to update the runner and
+its API together. For a guest release, set `package: "-"` and `tag_prefix: guest-v` and omit
+`version_files`. This tags the selected commit as `guest-v<version>` without changing the runner or changelog.
+
 The dekopon-release App pushes the tag, which starts the release workflow. A `GITHUB_TOKEN` push would not.
+
+Provider release notes start with the pushed OCI manifest digest. For example, the following
+section precedes GitHub's generated notes for version `1.2.3` of the `toy` provider.
+
+```markdown
+## Container images
+
+- `ghcr.io/dekopon-agents/provider-toy:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`
+```
 
 ## PR size reports
 
@@ -207,7 +229,7 @@ python3 ci/size_counter.py --repo ../dekopon --path-method ea5c4730
 | SBOM | `<name>-provider.cdx.json` |
 | OCI | `ghcr.io/dekopon-agents/provider-<name>` |
 
-The CI check is `ci / validate`. The reusable CI and release workflows accept optional
+The CI check is `ci / validate`. The reusable `ci.yml` and `release.yml` workflows accept optional
 `name` and `package` under the caller's `with`. The name sets the artifact and OCI names
 and is required when the repository falls outside the naming convention. If the package
 input is omitted, it defaults to `dekopon-<name>-provider`.
