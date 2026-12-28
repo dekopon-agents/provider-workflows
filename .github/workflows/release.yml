@@ -615,7 +615,7 @@ jobs:
           MAYBE_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The bundle is fetched from the public attestations API and verified offline, so a
+          # Bundles are fetched from the public attestations API and verified offline, so a
           # leftover token cannot turn this into an authenticated check by accident.
           auth=()
           [[ "$REPO_PRIVATE" == true ]] && auth=(--header "Authorization: Bearer $MAYBE_TOKEN")
@@ -634,19 +634,37 @@ jobs:
               echo "attempt $attempt: no attestation for $name yet"
               sleep 6
             done
-            [[ "$found" == 1 ]]
-            test "$(jq '.attestations | length' "$RUNNER_TEMP/$name.attestations.json")" -eq 1
-            jq '.attestations[0].bundle' "$RUNNER_TEMP/$name.attestations.json" >"$RUNNER_TEMP/$name.bundle.json"
-            env -u GH_TOKEN -u GITHUB_TOKEN -u MAYBE_TOKEN GH_CONFIG_DIR="$RUNNER_TEMP/gh-clean" \
-              gh attestation verify "$RUNNER_TEMP/public/$name" \
-                --bundle "$RUNNER_TEMP/$name.bundle.json" \
-                --repo "$GITHUB_REPOSITORY" \
-                --predicate-type https://slsa.dev/provenance/v1 \
-                --signer-workflow dekopon-agents/provider-workflows/.github/workflows/release.yml \
-                --source-ref "$GITHUB_REF" \
-                --source-digest "$GITHUB_SHA" \
-                --deny-self-hosted-runners \
-                --format json >"$RUNNER_TEMP/$name.verify.json"
+            if [[ "$found" != 1 ]] || ! jq -ce '.attestations[].bundle | objects' \
+              "$RUNNER_TEMP/$name.attestations.json" >"$RUNNER_TEMP/$name.bundles.jsonl"; then
+              echo "error: no attestation bundles found for $name" >&2
+              exit 1
+            fi
+            # Multiple tags can ship identical bytes. Verify each candidate independently
+            # so even an unreadable bundle cannot hide a valid one for this release.
+            verified=false
+            errors="$RUNNER_TEMP/$name.verify.err"
+            : >"$errors"
+            while IFS= read -r bundle; do
+              printf '%s\n' "$bundle" >"$RUNNER_TEMP/$name.bundle.json"
+              if env -u GH_TOKEN -u GITHUB_TOKEN -u MAYBE_TOKEN GH_CONFIG_DIR="$RUNNER_TEMP/gh-clean" \
+                gh attestation verify "$RUNNER_TEMP/public/$name" \
+                  --bundle "$RUNNER_TEMP/$name.bundle.json" \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --predicate-type https://slsa.dev/provenance/v1 \
+                  --signer-workflow dekopon-agents/provider-workflows/.github/workflows/release.yml \
+                  --source-ref "$GITHUB_REF" \
+                  --source-digest "$GITHUB_SHA" \
+                  --deny-self-hosted-runners \
+                  --format json >"$RUNNER_TEMP/$name.verify.json" 2>>"$errors"; then
+                verified=true
+                break
+              fi
+            done <"$RUNNER_TEMP/$name.bundles.jsonl"
+            if [[ "$verified" != true ]]; then
+              echo "error: no attestation verified for $name at $GITHUB_REF ($GITHUB_SHA)" >&2
+              cat "$errors" >&2
+              exit 1
+            fi
             jq -r '.[0].verificationResult.signature.certificate | {buildSignerURI, sourceRepositoryURI, sourceRepositoryDigest}' \
               "$RUNNER_TEMP/$name.verify.json"
           done
