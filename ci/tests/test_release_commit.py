@@ -89,8 +89,7 @@ class ReleaseCommit(unittest.TestCase):
         source = self.land("Update both")
         self.assertEqual(previous_release(source), ("1.2.0", runner, runner))
         self.assertEqual(previous_release(source, "guest-v"), ("3.0.0", guest, guest))
-        with self.assertRaisesRegex(ValueError, "no earlier release.*other-v"):
-            previous_release(source, "other-v")
+        self.assertEqual(previous_release(source, "other-v"), ("", "", ""))
         made = release_commit(source, "3.1.0", "-", "guest-v")
         self.assertEqual((made["previous"], made["commit"], made["changelog"]), ("3.0.0", source, ""))
         with self.assertRaisesRegex(ValueError, "tag-only"):
@@ -119,11 +118,13 @@ class ReleaseCommit(unittest.TestCase):
         self.assertIn('version = "1.2.3"', self.show(preview, "Cargo.toml"))
         self.assertEqual(self.show(preview, "api.yaml"), "version: 1.2.3")
         self.assertEqual(self.git("show", "-s", "--format=%s", preview["commit"]), f"Release runner-v1.2.3 from {source}")
-        command.extend(["--expect", preview["commit"]])
+        for expected in (preview["commit"], "now"):
+            with self.subTest(expected=expected):
+                self.git("checkout", "-q", "--force", "main")
+                published = subprocess.check_output([*command, "--expect", expected, "--version-files=api.yaml"])
+                self.assertEqual(json.loads(published), preview)
         self.git("checkout", "-q", "--force", "main")
-        self.assertEqual(json.loads(subprocess.check_output([*command, "--version-files=api.yaml"])), preview)
-        self.git("checkout", "-q", "--force", "main")
-        changed = subprocess.run(command, capture_output=True, text=True)
+        changed = subprocess.run([*command, "--expect", preview["commit"]], capture_output=True, text=True)
         self.assertNotEqual(changed.returncode, 0)
         self.assertIn("publish the commit of a new preview", changed.stderr)
 
@@ -161,6 +162,22 @@ class ReleaseCommit(unittest.TestCase):
         made = self.release(self.land("Add a word"), "0.2.0")
         self.assertEqual(self.show(made, "Cargo.toml"), WORKSPACE.replace("0.1.0", "0.2.0").strip())
         self.assertEqual(self.show(made, "Cargo.lock"), lock.replace("0.1.0", "0.2.0").strip())
+
+    def test_first_release_uses_requested_version_and_whole_history(self):
+        self.land("Introduce toy", {
+            "Cargo.toml": MANIFEST,
+            "CHANGELOG.md": "# Changelog\n\n## Unreleased\n\n### Added\n\n- The first word.\n",
+        })
+        source = self.land("Speak up", {"src/lib.rs": ""})
+        made = self.release(source, "1.2.3")
+        self.assertEqual(made["previous"], "")
+        self.assertEqual(self.show(made, "Cargo.toml"), MANIFEST.replace("0.1.0", "1.2.3").strip())
+        date = self.git("show", "-s", "--format=%cs", made["commit"])
+        self.assertEqual(self.show(made, "CHANGELOG.md"), (
+            f"# Changelog\n\n## 1.2.3 - {date}\n\n- Begin\n- Speak up\n\n### Added\n\n- The first word."
+        ))
+        following = self.release(self.land("Speak softly"), "1.2.4")
+        self.assertEqual(following["changelog"].splitlines()[1:], ["", "- Speak softly"])
 
     def test_each_release_lists_only_what_came_since_the_last_though_main_never_empties_its_list(self):
         self.first()

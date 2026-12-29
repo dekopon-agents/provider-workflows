@@ -24,7 +24,7 @@ on:
         type: string
         default: ""
       publish_commit:
-        description: The commit the preview showed, to tag it; empty for a preview
+        description: Leave empty to preview, enter now to publish immediately, or enter the full commit ID from a preview
         type: string
         default: ""
     secrets:
@@ -106,6 +106,7 @@ jobs:
           git config user.name 'dekopon-release[bot]'
           git config user.email 'dekopon-release[bot]@users.noreply.github.com'
           tag="$TAG_PREFIX$VERSION"
-          git tag -a "$tag" -m "$tag" "$PUBLISH_COMMIT"
+          commit=$(jq -er .commit "$RUNNER_TEMP/release-preview.json")
+          git tag -a "$tag" -m "$tag" "$commit"
           gh auth setup-git
           git push origin "refs/tags/$tag"

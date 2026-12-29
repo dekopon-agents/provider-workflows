@@ -41,7 +41,7 @@ def previous_release(source, tag_prefix="v"):
         for base in [commit, *(parents if len(parents) == 1 else [])]:
             if succeeds("merge-base", "--is-ancestor", base, source):
                 return version, commit, base
-    raise ValueError(f"no earlier release of {source} with tag prefix {tag_prefix!r}")
+    return "", "", ""
 
 
 def replace_version(text, table, version):
@@ -119,9 +119,13 @@ def new_entries(source, released, base):
     for category, entry in changelog_entries(Path(CHANGELOG).read_text()):
         if entry not in known:
             grouped.setdefault(category, []).append(entry)
-    for commit in git("rev-list", "--first-parent", "--reverse", f"{base}..{source}").split():
-        if succeeds("diff", "--quiet", f"{commit}^1", commit, "--", CHANGELOG):
-            grouped[""].append("- " + git("show", "-s", "--format=%s", commit).strip())
+    history = f"{base}..{source}" if base else source
+    # A path-limited walk also handles the root commit, which has no parent to diff against.
+    edited = set(git("rev-list", "--first-parent", history, "--", CHANGELOG).split())
+    for line in git("log", "--first-parent", "--reverse", "--format=%H %s", history).splitlines():
+        commit, _, title = line.partition(" ")
+        if commit not in edited:
+            grouped[""].append("- " + title.strip())
     return grouped
 
 
@@ -155,7 +159,7 @@ def release_commit(source, version, package, tag_prefix="v", version_files=()):
     seconds = git("show", "-s", "--format=%ct", source).strip()
     if Path(CHANGELOG).exists():
         date = datetime.datetime.fromtimestamp(int(seconds), datetime.timezone.utc).date()
-        kept = git("ls-tree", "--name-only", released, "--", CHANGELOG)
+        kept = released and git("ls-tree", "--name-only", released, "--", CHANGELOG)
         old = git("show", f"{released}:{CHANGELOG}") if kept else "# Changelog\n"
         text, section = add_release(old, version, date, new_entries(source, old, base))
         Path(CHANGELOG).write_text(text)
@@ -177,11 +181,11 @@ def main():
     parser.add_argument("package", help="Cargo package or '-' to tag the source unchanged")
     parser.add_argument("--tag-prefix", default="v", help="prefix before X.Y.Z in release tags")
     parser.add_argument("--version-files", default="", help="whitespace-separated files with a YAML version line")
-    parser.add_argument("--expect", default="", help="fail unless this is the commit made")
+    parser.add_argument("--expect", default="", help="require this full commit ID, or use 'now' to accept the computed ID")
     args = parser.parse_args()
     try:
         release = release_commit(args.source, args.version, args.package, args.tag_prefix, args.version_files.split())
-        if args.expect not in ("", release["commit"]):
+        if args.expect not in ("", "now", release["commit"]):
             raise ValueError(f"made {release['commit']}, not {args.expect}: publish the commit of a new preview")
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
         sys.exit(f"error: {error}")

@@ -5,8 +5,8 @@ dekopon, dekopon-console, vm-runner, cm and the providers that don't call `relea
 owns its source, its `Cargo.toml`, its `rust-toolchain.toml`, its `deny.toml` and its `wit/`
 mirrors; everything else — the toolchain install, the pinned tools, the caching, the lints, the
 reproducible component build (its CI byte-for-byte rebuild is paused for speed), the SBOM, the
-release, the GHCR push and the anonymous attestation verification — lives here, once, and every
-caller tracks it at `@main`: a change to shared CI is one commit here.
+release, the GHCR push and attestation verification — lives here. Callers on `@main` pick up changes
+on merge. Pinned callers pick them up when they update their pin.
 
 ## Callers
 
@@ -70,7 +70,7 @@ on:
         type: string
         required: true
       publish_commit:
-        description: The commit the preview showed, to tag it; empty for a preview
+        description: Leave empty to preview, enter now to publish immediately, or enter the full commit ID from a preview
         type: string
         default: ""
 
@@ -91,16 +91,19 @@ jobs:
 
 ## Releases
 
-A release needs no pull request. cm's release loop dispatches Release from main twice for each merged
-change: a preview, which shows the commit it would tag, then a publish of that commit. A person can do
-the same by hand. By default the workflow tags a new commit on top of the selected commit with
+A release needs no pull request. Dispatch Release from main with the full source SHA on `main`,
+the requested version and `publish_commit: now` to push the tag in one dispatch. To review first, leave
+`publish_commit` empty and download the `release-preview` artifact. Dispatch again with the
+preview's full commit ID in `publish_commit`. Publishing stops if the computed ID has changed.
+
+By default the workflow tags a new commit on top of the selected commit with
 `v<version>`. It sets the version in `Cargo.toml` and in every `Cargo.lock` that names the package.
 If there is a `CHANGELOG.md`, it adds the entries gained since the last release and the title of
 each commit that left the changelog alone. On `main` the version stays as it is and "Unreleased" is never emptied.
 A test must not name the version: it reads `CARGO_PKG_VERSION`.
 
 Set these optional inputs under `with` in the `release-from-main.yml` caller. Use the same values
-for preview and publish. Each release line needs a first tag before the workflow can find its previous release.
+for preview and publish. The first release for a tag prefix includes the full history through the selected commit.
 
 | Input | Effect |
 | --- | --- |
@@ -113,6 +116,8 @@ its API together. For a guest release, set `package: "-"` and `tag_prefix: guest
 `version_files`. This tags the selected commit as `guest-v<version>` without changing the runner or changelog.
 
 The dekopon-release App pushes the tag, which starts the release workflow. A `GITHUB_TOKEN` push would not.
+The final check downloads public assets anonymously and private assets with the job token. It uses
+the job token to fetch attestation bundles, then verifies their signatures with credentials cleared.
 
 Provider release notes start with the pushed OCI manifest digest. For example, the following
 section precedes GitHub's generated notes for version `1.2.3` of the `toy` provider.
@@ -210,7 +215,7 @@ python3 ci/size_counter.py --repo ../dekopon --path-method ea5c4730
   `[profile.release]`. That profile is part of the shipped bytes.
 - `deny.toml` — the dependency policy. Bans, licenses and sources are checked for every crate,
   advisories only for the crates a provider ships, not for its dev-dependencies.
-- `clippy.toml` or `.clippy.toml` — optional. CI and release deny `unwrap`, `expect` and `panic!`
+- `clippy.toml` or `.clippy.toml` — optional. CI denies `unwrap`, `expect` and `panic!`
   on all host targets and in the Wasm library. The [shared defaults](ci/clippy.toml) allow
   all three in tests. A provider's own configuration replaces those defaults. On Rust 1.98.1,
   Clippy still checks plain helper functions under `tests/` even with the shared defaults.
