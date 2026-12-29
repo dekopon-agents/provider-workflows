@@ -76,25 +76,26 @@ rustup run "$rust_toolchain" rustc --version >/dev/null 2>&1 || {
   exit 1
 }
 
-# wasm-tools encodes the component, so its version is part of the bytes. The one source for the
-# version is the shared ci.yml env; read it from there when the caller has not exported it.
+# Both tools affect the component bytes. Keep their pins in the shared CI workflow.
 shared_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+require_tool() {
+  local tool=$1 version=$2 actual
+  [[ -n "$version" ]] || {
+    echo "error: could not determine the required $tool version" >&2
+    exit 1
+  }
+  command -v "$tool" >/dev/null 2>&1 || {
+    echo "error: $tool $version is required" >&2
+    exit 1
+  }
+  actual=$("$tool" --version)
+  if [[ "$actual " != "$tool $version "* ]]; then
+    echo "error: expected $tool $version, found $actual" >&2
+    exit 1
+  fi
+}
 required_wasm_tools_version=${WASM_TOOLS_VERSION:-$(sed -n 's/^  WASM_TOOLS_VERSION: "\(.*\)"$/\1/p' "$shared_root/.github/workflows/ci.yml" | head -1)}
-[[ -n "$required_wasm_tools_version" ]] || {
-  echo "error: could not determine the required wasm-tools version" >&2
-  exit 1
-}
-command -v wasm-tools >/dev/null 2>&1 || {
-  echo "error: wasm-tools $required_wasm_tools_version is required" >&2
-  exit 1
-}
-actual_wasm_tools=$(wasm-tools --version)
-actual_wasm_tools_version=${actual_wasm_tools#wasm-tools }
-actual_wasm_tools_version=${actual_wasm_tools_version%% *}
-if [[ "$actual_wasm_tools_version" != "$required_wasm_tools_version" ]]; then
-  echo "error: expected wasm-tools $required_wasm_tools_version, found $actual_wasm_tools" >&2
-  exit 1
-fi
+require_tool wasm-tools "$required_wasm_tools_version"
 
 # By default, discover the single package named dekopon-<name>-provider.
 # (a while-read loop, not mapfile: macOS ships bash 3.2 and this runs on laptops too)
@@ -249,6 +250,17 @@ CARGO_ENCODED_RUSTFLAGS="$encoded_rustflags" \
   rustup run "$rust_toolchain" cargo build \
   --locked --manifest-path "$manifest" --package "$package" \
   --target wasm32-unknown-unknown --release
+
+# Read the export list without printing function bodies or data. Let inspection errors fail the build.
+initializer=$(wasm-tools print --skeleton "$core" | sed -n '/^  (export "wizer-initialize" (func /p')
+if [[ -n "$initializer" ]]; then
+  required_wasmtime=$(sed -n 's/^  WASMTIME_VERSION: "\(.*\)"$/\1/p' "$shared_root/.github/workflows/ci.yml")
+  require_tool wasmtime "$required_wasmtime"
+  # Wizer removes the export. Leave Cargo's reusable core intact for the next build.
+  snapshot="$target_root/$package.initialized.wasm"
+  wasmtime wizer -W unknown-imports-trap=y -W timeout=60s "$core" -o "$snapshot"
+  core=$snapshot
+fi
 wasm-tools component new "$core" -o "$component"
 
 for local_path in "$root" "$cargo_home" "$sysroot"; do

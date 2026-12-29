@@ -33,6 +33,13 @@ jobs:
           tar -xzf "$tarball" actionlint
           shellcheck --version | head -2
           ./actionlint -color -shellcheck shellcheck
+          shellcheck build.sh ci/install-tools.sh ci/tests/build.sh
+
+      - name: Install component build tools
+        run: bash ci/install-tools.sh --wasm-only
+
+      - name: Test provider initialization
+        run: bash ci/tests/build.sh
 
   size:
     name: size counter and report
