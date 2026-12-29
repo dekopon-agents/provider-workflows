@@ -3,19 +3,22 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import textwrap
 import unittest
 
 
-WORKFLOW = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOWS = ROOT / ".github/workflows"
+WORKFLOW = (WORKFLOWS / "release.yml").read_text()
 
 
-def run_step(name, directory, **env):
-    step = WORKFLOW.split(f"- name: {name}\n", 1)[1].split("        run: |\n", 1)[1]
+def run_step(name, directory, workflow=WORKFLOW, cwd=None, **env):
+    step = workflow.split(f"- name: {name}\n", 1)[1].split("        run: |\n", 1)[1]
     script = textwrap.dedent(re.match(r"(?:          .*\n)+", step)[0])
-    subprocess.run(["bash", "-c", script], cwd=directory, check=True, capture_output=True, text=True,
+    subprocess.run(["bash", "-c", script], cwd=cwd or directory, check=True, capture_output=True, text=True,
                    env=dict(env, PATH=f"{directory}:{os.environ['PATH']}", RUNNER_TEMP=str(directory)))
 
 
@@ -59,6 +62,50 @@ class ReleaseWorkflow(unittest.TestCase):
         run_step("Publish and verify the identical component layer", self.root, ASSET="toy.wasm",
                  NAME="toy", VERSION="1.2.3", GITHUB_OUTPUT="outputs")
         return dict(line.split("=", 1) for line in (self.root / "outputs").read_text().splitlines())["image"]
+
+    def test_format_lints_and_tests_run_only_in_ci(self):
+        ci = (WORKFLOWS / "ci.yml").read_text()
+        commands = [line.strip().removeprefix("run: ") for line in ci.splitlines()]
+        for check in ("cargo fmt --all --check", "bash ../shared/ci/clippy.sh --workspace --all-targets",
+                      'bash ../shared/ci/clippy.sh --package "$PKG" --lib --target wasm32-unknown-unknown',
+                      "cargo test --locked --workspace --no-run", "cargo test --locked --workspace"):
+            self.assertIn(check, commands)
+        for command in ("cargo fmt", "clippy.sh", "cargo clippy", "cargo test",
+                        "profile.dev.package", "DEKOPON_PROVIDER_COMPONENT"):
+            self.assertNotIn(command, WORKFLOW)
+
+    def test_now_tags_the_computed_commit(self):
+        workflow = (WORKFLOWS / "release-from-main.yml").read_text()
+        (self.root / "shared").symlink_to(ROOT)
+        source = self.root / "source"
+        source.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=source, text=True).strip()
+
+        git("init", "-q", "-b", "main")
+        (source / "Cargo.toml").write_text('[package]\nname = "dekopon-toy-provider"\nversion = "0.1.0"\n')
+        git("add", "Cargo.toml")
+        git("-c", "user.name=Toy", "-c", "user.email=toy@example.com", "commit", "-qm", "Begin")
+        git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.stub("gh", '[[ "$*" == "auth setup-git" ]]')
+        self.stub("git", """
+            if [[ "$1" == push ]]; then
+              echo "$*" > "$RUNNER_TEMP/push"
+            else
+              exec "$REAL_GIT" "$@"
+            fi
+        """)
+        env = dict(SHA=git("rev-parse", "HEAD"), VERSION="1.2.3", TAG_PREFIX="toy-v", VERSION_FILES="",
+                   PUBLISH_COMMIT="now", GITHUB_REPOSITORY="dekopon-agents/dekopon-provider-toy",
+                   REAL_GIT=shutil.which("git"))
+        run_step("Make the release commit", self.root, workflow, source, **env)
+        commit = json.loads((self.root / "release-preview.json").read_text())["commit"]
+        self.assertNotEqual(commit, env["SHA"])
+        run_step("Tag the commit and push the tag", self.root, workflow, source, **env)
+        self.assertEqual(git("cat-file", "-t", "toy-v1.2.3"), "tag")
+        self.assertEqual(git("rev-parse", "toy-v1.2.3^{}"), commit)
+        self.assertEqual((self.root / "push").read_text().strip(), "push origin refs/tags/toy-v1.2.3")
 
     def test_release_notes_use_the_pushed_manifest_once(self):
         image = self.push()

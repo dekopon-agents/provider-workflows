@@ -155,54 +155,12 @@ jobs:
           # A cache written under a tag ref is never read again.
           save-if: false
 
-      - name: Optimize the test-time Wasmtime compiler
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Tests compile the component with the testkit's Cranelift; at opt-level 0 that compile
-          # dominated test time (core #334). Dev/test profile only: build.sh builds --release.
-          cat >>"${CARGO_HOME:-$HOME/.cargo}/config.toml" <<'TOML'
-          [profile.dev.package]
-          cranelift-codegen = { opt-level = 3 }
-          cranelift-bforest = { opt-level = 3 }
-          cranelift-entity = { opt-level = 3 }
-          cranelift-frontend = { opt-level = 3 }
-          cranelift-control = { opt-level = 3 }
-          cranelift-bitset = { opt-level = 3 }
-          cranelift-assembler-x64 = { opt-level = 3 }
-          regalloc2 = { opt-level = 3 }
-          wasmparser = { opt-level = 3 }
-          wasmtime-environ = { opt-level = 3 }
-          wasmtime-internal-cranelift = { opt-level = 3 }
-          gimli = { opt-level = 3 }
-          "*" = { debug = false }
-          TOML
-
-      - name: Check formatting
-        working-directory: source-a
-        run: cargo fmt --all --check
-
       - name: Check dependency policy
         working-directory: source-a
         # Tests bring in Wasmtime, which no provider ships, so its advisories would stop all of them.
         run: |
           cargo deny --all-features check bans licenses sources
           cargo deny --all-features --exclude-dev check advisories
-
-      - name: Lint for the host
-        working-directory: source-a
-        run: bash ../shared/ci/clippy.sh --workspace --all-targets
-
-      - name: Lint for wasm32
-        working-directory: source-a
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -f rustflags ]]; then
-            RUSTFLAGS="$(cat rustflags)"
-            export RUSTFLAGS
-          fi
-          bash ../shared/ci/clippy.sh --package "$PKG" --lib --target wasm32-unknown-unknown
 
       - name: Build the component
         working-directory: source-a
@@ -214,23 +172,14 @@ jobs:
             ../shared/build.sh
           fi
 
-      - name: Verify the checksum sidecar and publish the component path to the tests
+      - name: Verify the checksum sidecar
         id: digest
         working-directory: source-a
         shell: bash
         run: |
           set -euo pipefail
           sha256sum --check --strict "$ASSET.sha256"
-          echo "DEKOPON_PROVIDER_COMPONENT=$PWD/$ASSET" >>"$GITHUB_ENV"
           echo "sha256=$(awk '{print $1}' "$ASSET.sha256")" >>"$GITHUB_OUTPUT"
-
-      - name: Build the test suite
-        working-directory: source-a
-        run: cargo test --locked --workspace --no-run
-
-      - name: Run the test suite
-        working-directory: source-a
-        run: cargo test --locked --workspace
 
       - name: Generate the SBOM
         working-directory: source-a
@@ -575,12 +524,12 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      attestations: read
     env:
       ASSET: ${{ needs.build.outputs.asset }}
       SBOM: ${{ needs.build.outputs.sbom }}
       EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
-      # A private repository cannot be read anonymously; verify with the job token there and
-      # anonymously everywhere else. Same command either way.
+      # Only private asset downloads require authentication.
       REPO_PRIVATE: ${{ github.event.repository.private }}
     steps:
       - name: Download the published assets as the public sees them
@@ -600,21 +549,18 @@ jobs:
           (cd "$RUNNER_TEMP/public" && sha256sum --check --strict "$ASSET.sha256")
           actual=$(sha256sum "$RUNNER_TEMP/public/$ASSET" | awk '{print $1}')
           [[ "$actual" == "$EXPECTED_SHA256" ]]
-      - name: Verify the attestations with no ambient credentials
+      - name: Fetch attestation bundles and verify with no ambient credentials
         shell: bash
         env:
-          MAYBE_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Bundles are fetched from the public attestations API and verified offline, so a
-          # leftover token cannot turn this into an authenticated check by accident.
-          auth=()
-          [[ "$REPO_PRIVATE" == true ]] && auth=(--header "Authorization: Bearer $MAYBE_TOKEN")
           for name in "$ASSET" "$SBOM"; do
             digest=$(sha256sum "$RUNNER_TEMP/public/$name" | awk '{print $1}')
             found=0
             for attempt in $(seq 1 20); do
-              if curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 "${auth[@]}" \
+              if curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+                --header "Authorization: Bearer $GH_TOKEN" \
                 --header "Accept: application/vnd.github+json" \
                 --get --data-urlencode "predicate_type=https://slsa.dev/provenance/v1" \
                 "https://api.github.com/repos/$GITHUB_REPOSITORY/attestations/sha256:$digest" \
@@ -637,7 +583,7 @@ jobs:
             : >"$errors"
             while IFS= read -r bundle; do
               printf '%s\n' "$bundle" >"$RUNNER_TEMP/$name.bundle.json"
-              if env -u GH_TOKEN -u GITHUB_TOKEN -u MAYBE_TOKEN GH_CONFIG_DIR="$RUNNER_TEMP/gh-clean" \
+              if env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR="$RUNNER_TEMP/gh-clean" \
                 gh attestation verify "$RUNNER_TEMP/public/$name" \
                   --bundle "$RUNNER_TEMP/$name.bundle.json" \
                   --repo "$GITHUB_REPOSITORY" \
