@@ -249,3 +249,8 @@ A positional output path can follow the options.
 
 It needs `rustup`, `jq`, and the `wasm-tools` version `.github/workflows/ci.yml` pins. It writes
 `<name>-provider.wasm` and its `.sha256` into the provider root — the same bytes CI produces.
+
+Export `wizer-initialize` (no arguments or results) from the core module to run setup once
+at build time. This requires the `wasmtime` version pinned in `.github/workflows/ci.yml`.
+Every instance starts with the saved memory. Use no clock, randomness or host calls, and
+leave anything that must differ between calls for runtime.

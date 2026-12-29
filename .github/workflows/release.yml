@@ -14,8 +14,6 @@ on:
 
 env:
   # Prebuilt x86_64-linux release tarballs. Bump here and in ci.yml together.
-  WASM_TOOLS_VERSION: "1.264.0"
-  WASM_TOOLS_SHA256: "cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1"
   CARGO_DENY_VERSION: "0.20.2"
   CARGO_DENY_SHA256: "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
   CARGO_CYCLONEDX_VERSION: "0.5.9"
@@ -145,30 +143,7 @@ jobs:
 
       - name: Install prebuilt tools
         shell: bash
-        run: |
-          set -euo pipefail
-          fetch_tool() {
-            local tool=$1 url=$2 sha=$3 dir="$RUNNER_TEMP/tools/$1"
-            mkdir -p "$dir"
-            curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-              "$url" --output "$RUNNER_TEMP/$tool.archive"
-            echo "$sha  $RUNNER_TEMP/$tool.archive" | sha256sum --check --strict
-            tar --extract --file "$RUNNER_TEMP/$tool.archive" --directory "$dir" --strip-components 1
-            echo "$dir" >>"$GITHUB_PATH"
-          }
-          fetch_tool wasm-tools \
-            "https://github.com/bytecodealliance/wasm-tools/releases/download/v${WASM_TOOLS_VERSION}/wasm-tools-${WASM_TOOLS_VERSION}-x86_64-linux.tar.gz" \
-            "$WASM_TOOLS_SHA256"
-          fetch_tool cargo-deny \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
-            "$CARGO_DENY_SHA256"
-          fetch_tool cargo-cyclonedx \
-            "https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-${CARGO_CYCLONEDX_VERSION}/cargo-cyclonedx-x86_64-unknown-linux-gnu.tar.xz" \
-            "$CARGO_CYCLONEDX_SHA256"
-          export PATH="$RUNNER_TEMP/tools/wasm-tools:$RUNNER_TEMP/tools/cargo-deny:$RUNNER_TEMP/tools/cargo-cyclonedx:$PATH"
-          wasm-tools --version
-          cargo deny --version
-          cargo cyclonedx --version
+        run: bash shared/ci/install-tools.sh
 
       - name: Restore the cargo cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
